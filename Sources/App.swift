@@ -56,7 +56,7 @@ struct AnaEkran: View {
         }
     }
 
-    /// datatocka görevi: tek tuş Stop → kaydet → yükle → datatocka'ya dön. Yükleme düşerse dosyalar telefonda kalır.
+    /// datatocka görevi: tek tuş Scan / Stop (açılınca kayıt kendiliğinden başlar); Stop → kaydet → yükle → datatocka'ya dön. Yükleme düşerse dosyalar telefonda kalır.
     @ViewBuilder private var gorevTuslari: some View {
         HStack(spacing: 12) {
             if t.calisiyor {
@@ -65,7 +65,7 @@ struct AnaEkran: View {
                 Button("Tekrar yükle") { yukle(bekleyen) }
                 Button("Paylaş") { paylasim = Paylasim(dosyalar: bekleyen) }
             } else if !yukleniyor && t.noktaSayisi == 0 {
-                Button("Başla") { t.basla() }
+                Button("Scan") { t.basla() }
             }
             Button("Vazgeç", role: .destructive) {
                 t.durdur(); t.temizle(); gorev = nil; bekleyen = []
@@ -77,7 +77,7 @@ struct AnaEkran: View {
 
     @ViewBuilder private var serbestTuslar: some View {
         HStack(spacing: 12) {
-            Button(t.calisiyor ? "Durdur" : "Başla") {
+            Button(t.calisiyor ? "Stop" : "Scan") {
                 t.calisiyor ? t.durdur() : t.basla()
             }
             Button("Kaydet") {

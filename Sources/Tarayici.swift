@@ -25,7 +25,7 @@ final class Tarayici: NSObject, ObservableObject, ARSessionDelegate {
     @Published var kareSayisi = 0
     @Published var fotoSayisi = 0
     @Published var calisiyor = false
-    @Published var durum = "Başla'ya bas, yavaşça yürü."
+    @Published var durum = "Scan'e bas, yavaşça yürü."
     @Published var izleme = ""
     /// İlk Başla anı: yüklemede taramanın tarihi.
     private(set) var baslamaAni: Date?
