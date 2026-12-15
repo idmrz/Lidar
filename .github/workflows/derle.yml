@@ -1,0 +1,30 @@
+name: derle
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  ipa:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Xcode projesini üret
+        run: |
+          brew install xcodegen
+          xcodegen generate
+      - name: Derle (imzasız)
+        run: |
+          xcodebuild -project LidarTarayici.xcodeproj -scheme LidarTarayici \
+            -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build
+      - name: IPA paketle
+        run: |
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/LidarTarayici.app Payload/
+          zip -qry LidarTarayici.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LidarTarayici-ipa
+          path: LidarTarayici.ipa
