@@ -4,7 +4,7 @@ import RealityKit
 
 @main
 struct LidarTarayiciApp: App {
-    var body: some Scene {
+    var body: some SwiftUI.Scene {
         WindowGroup { AnaEkran() }
     }
 }
