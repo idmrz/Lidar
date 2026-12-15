@@ -22,6 +22,7 @@ struct AnaEkran: View {
     @State private var yukleniyor = false
     @State private var ilerleme = 0.0
     @State private var bekleyen: [URL] = []
+    @State private var bekleyenGeo: String?
     @Environment(\.openURL) private var ac
 
     var body: some View {
@@ -34,7 +35,7 @@ struct AnaEkran: View {
             VStack(spacing: 8) {
                 Text("\(t.noktaSayisi) nokta · \(t.kareSayisi) kare · \(t.fotoSayisi) foto")
                     .font(.headline).monospacedDigit()
-                Text(t.izleme).font(.footnote)
+                Text([t.izleme, t.konumYazisi].filter { !$0.isEmpty }.joined(separator: " · ")).font(.footnote)
                 Text(t.durum).font(.footnote)
                 if yukleniyor { ProgressView(value: ilerleme).frame(maxWidth: 240) }
                 if gorev != nil { gorevTuslari } else { serbestTuslar }
@@ -62,7 +63,7 @@ struct AnaEkran: View {
             if t.calisiyor {
                 Button("Stop") { durdurVeYukle() }
             } else if !bekleyen.isEmpty && !yukleniyor {
-                Button("Tekrar yükle") { yukle(bekleyen) }
+                Button("Tekrar yükle") { yukle(bekleyen, geo: bekleyenGeo) }
                 Button("Paylaş") { paylasim = Paylasim(dosyalar: bekleyen) }
             } else if !yukleniyor && t.noktaSayisi == 0 {
                 Button("Scan") { t.basla() }
@@ -81,7 +82,7 @@ struct AnaEkran: View {
                 t.calisiyor ? t.durdur() : t.basla()
             }
             Button("Kaydet") {
-                t.kaydet { dosyalar in paylasim = Paylasim(dosyalar: dosyalar) }
+                t.kaydet { dosyalar, _ in paylasim = Paylasim(dosyalar: dosyalar) }
             }
             .disabled(t.noktaSayisi == 0 || t.calisiyor)
             Button("Sil", role: .destructive) { t.temizle() }
@@ -93,18 +94,19 @@ struct AnaEkran: View {
     private func durdurVeYukle() {
         t.durdur()
         guard t.noktaSayisi > 0 else { t.durum = "Nokta yok: tarama boş."; return }
-        t.kaydet { dosyalar in
+        t.kaydet { dosyalar, geo in
             bekleyen = dosyalar
-            yukle(dosyalar)
+            bekleyenGeo = geo
+            yukle(dosyalar, geo: geo)
         }
     }
 
-    private func yukle(_ dosyalar: [URL]) {
+    private func yukle(_ dosyalar: [URL], geo: String?) {
         guard let g = gorev else { return }
         yukleniyor = true
         ilerleme = 0
         t.durum = "Yükleniyor…"
-        Yukleyici.yukle(dosyalar, taramaAni: t.baslamaAni ?? Date(), adres: g.yukleme,
+        Yukleyici.yukle(dosyalar, taramaAni: t.baslamaAni ?? Date(), geo: geo, adres: g.yukleme,
                         ilerleme: { ilerleme = $0 }) { sonuc in
             yukleniyor = false
             switch sonuc {
@@ -129,7 +131,8 @@ struct ARGorunum: UIViewRepresentable {
         v.session.delegate = tarayici
         v.session.delegateQueue = tarayici.kuyruk
         let c = ARWorldTrackingConfiguration()
-        c.worldAlignment = .gravity
+        // Eksen kuzeye hizalı (+x doğu, −z kuzey): taramayı haritaya GPS ile döndürmeden koymak için.
+        c.worldAlignment = .gravityAndHeading
         c.frameSemantics.insert(.sceneDepth)
         if ARWorldTrackingConfiguration.supportsSceneReconstruction(.mesh) {
             // Taranan yüzeyler ekranda tel kafes olarak görünür: nereyi taradığını görürsün.

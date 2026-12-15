@@ -3,6 +3,7 @@ import ARKit
 import CoreImage
 import ImageIO
 import simd
+import CoreLocation
 
 /// LiDAR derinlik haritasını dünya koordinatlarında renkli noktalara çevirir ve biriktirir.
 ///
@@ -20,13 +21,20 @@ import simd
 /// Fotoğraf: son fotoğraftan bu yana 0,5 m yol ya da 20° dönüş olunca kamera görüntüsü JPEG olarak saklanır
 /// (sensör yönünde, döndürülmeden). Konumu ve yönü noktalarla aynı eksende: T (kamera → dünya) ve K yanında yazılır,
 /// web modelde fotoğrafı çekildiği yere koyar. Kaydet'te hepsi `<ad>-fotolar.zip` (fotolar.json + foto-NNNN.jpg).
-final class Tarayici: NSObject, ObservableObject, ARSessionDelegate {
+///
+/// Yer: oturum `.gravityAndHeading` ile çalışır, dünya ekseni +x doğu, +y yukarı, −z kuzey (pusula). Tarama sürerken
+/// GPS dinlenir; en doğru ölçüm, geldiği an telefonun dünya eksenindeki yeriyle (anchor) birlikte saklanır. Yüklemede
+/// `geo` alanı: {"lat","lon","alt","acc","anchor":[x,y,z],"north":true,"source":"gps"}. Web taramayı haritada
+/// anchor bu enlem/boylama gelecek şekilde koyar.
+final class Tarayici: NSObject, ObservableObject, ARSessionDelegate, CLLocationManagerDelegate {
     @Published var noktaSayisi = 0
     @Published var kareSayisi = 0
     @Published var fotoSayisi = 0
     @Published var calisiyor = false
     @Published var durum = "Scan'e bas, yavaşça yürü."
     @Published var izleme = ""
+    /// GPS durumu ("GPS ±8 m" / "GPS yok").
+    @Published var konumYazisi = ""
     /// İlk Başla anı: yüklemede taramanın tarihi.
     private(set) var baslamaAni: Date?
 
@@ -59,6 +67,16 @@ final class Tarayici: NSObject, ObservableObject, ARSessionDelegate {
     private var fotoKlasoru: URL?
     private var fotolar: [[String: Any]] = []
     private let ciBaglam = CIContext()
+    /// Son karenin kamera yeri (dünya ekseni) ve şimdiye kadarki en doğru GPS ölçümü + o anki kamera yeri.
+    private var sonKamera: SIMD3<Float>?
+    private var enIyiKonum: (konum: CLLocation, anchor: SIMD3<Float>)?
+    private let konumYoneticisi = CLLocationManager()
+
+    override init() {
+        super.init()
+        konumYoneticisi.delegate = self
+        konumYoneticisi.desiredAccuracy = kCLLocationAccuracyBest
+    }
 
     // MARK: Düğmeler (ana iş parçacığı)
 
@@ -67,12 +85,15 @@ final class Tarayici: NSObject, ObservableObject, ARSessionDelegate {
         calisiyor = true
         durum = "Taranıyor…"
         kuyruk.async { self.kayitAcik = true; self.sonPoz = nil; self.sonFotoPoz = nil }
+        if konumYoneticisi.authorizationStatus == .notDetermined { konumYoneticisi.requestWhenInUseAuthorization() }
+        konumYoneticisi.startUpdatingLocation()
     }
 
     func durdur() {
         calisiyor = false
         durum = "Durdu."
         kuyruk.async { self.kayitAcik = false }
+        konumYoneticisi.stopUpdatingLocation()
     }
 
     func temizle() {
@@ -80,21 +101,24 @@ final class Tarayici: NSObject, ObservableObject, ARSessionDelegate {
         kuyruk.async {
             self.xyz.removeAll(); self.rgb.removeAll(); self.dolu.removeAll()
             self.pozlar.removeAll(); self.sonPoz = nil
+            self.enIyiKonum = nil
             self.fotolariSil()
             DispatchQueue.main.async {
-                self.noktaSayisi = 0; self.kareSayisi = 0; self.durum = "Silindi."
+                self.noktaSayisi = 0; self.kareSayisi = 0; self.durum = "Silindi."; self.konumYazisi = ""
             }
         }
     }
 
-    func kaydet(tamam: @escaping ([URL]) -> Void) {
+    /// tamam: dosyalar + yükleme için geo JSON'u (GPS ölçümü yoksa nil).
+    func kaydet(tamam: @escaping ([URL], String?) -> Void) {
         durum = "Kaydediliyor…"
         kuyruk.async {
             do {
                 let dosyalar = try self.dosyalaraYaz()
+                let geo = self.geoJSON()
                 DispatchQueue.main.async {
                     self.durum = "Kaydedildi: \(dosyalar[0].lastPathComponent)"
-                    tamam(dosyalar)
+                    tamam(dosyalar, geo)
                 }
             } catch {
                 DispatchQueue.main.async { self.durum = "Hata: \(error.localizedDescription)" }
@@ -122,6 +146,8 @@ final class Tarayici: NSObject, ObservableObject, ARSessionDelegate {
     }
 
     func session(_ session: ARSession, didUpdate frame: ARFrame) {
+        let c = frame.camera.transform.columns.3
+        sonKamera = SIMD3(c.x, c.y, c.z)
         guard kayitAcik, xyz.count < enCokNokta else { return }
         guard case .normal = frame.camera.trackingState else { return }
         let T = frame.camera.transform
@@ -137,6 +163,45 @@ final class Tarayici: NSObject, ObservableObject, ARSessionDelegate {
 
         let n = xyz.count, k = pozlar.count, f = fotolar.count
         DispatchQueue.main.async { self.noktaSayisi = n; self.kareSayisi = k; self.fotoSayisi = f }
+    }
+
+    // MARK: Konum
+
+    func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+        guard let k = locations.last, k.horizontalAccuracy >= 0, abs(k.timestamp.timeIntervalSinceNow) < 10 else { return }
+        kuyruk.async {
+            guard self.kayitAcik, let anchor = self.sonKamera else { return }
+            if let e = self.enIyiKonum, e.konum.horizontalAccuracy <= k.horizontalAccuracy { return }
+            self.enIyiKonum = (k, anchor)
+            let yazi = String(format: "GPS ±%.0f m", k.horizontalAccuracy)
+            DispatchQueue.main.async { self.konumYazisi = yazi }
+        }
+    }
+
+    func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
+        DispatchQueue.main.async { if self.konumYazisi.isEmpty { self.konumYazisi = "GPS yok" } }
+    }
+
+    func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        switch manager.authorizationStatus {
+        case .denied, .restricted: DispatchQueue.main.async { self.konumYazisi = "Konum izni yok: tarama proje noktasına konur" }
+        case .authorizedWhenInUse, .authorizedAlways: if calisiyor { manager.startUpdatingLocation() }
+        default: break
+        }
+    }
+
+    /// Kuyrukta: en doğru GPS ölçümü → geo JSON (yoksa nil).
+    private func geoJSON() -> String? {
+        guard let e = enIyiKonum else { return nil }
+        var geo: [String: Any] = [
+            "lat": e.konum.coordinate.latitude, "lon": e.konum.coordinate.longitude,
+            "acc": e.konum.horizontalAccuracy,
+            "anchor": [Double(e.anchor.x), Double(e.anchor.y), Double(e.anchor.z)],
+            "north": true, "source": "gps",
+        ]
+        if e.konum.verticalAccuracy >= 0 { geo["alt"] = e.konum.altitude }
+        guard let veri = try? JSONSerialization.data(withJSONObject: geo) else { return nil }
+        return String(data: veri, encoding: .utf8)
     }
 
     // MARK: Hesap

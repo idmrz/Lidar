@@ -16,6 +16,7 @@ targets:
         CFBundleShortVersionString: "0.1"
         CFBundleVersion: "1"
         NSCameraUsageDescription: Kamera ve LiDAR ile oda taramak için.
+        NSLocationWhenInUseUsageDescription: Taramayı haritada doğru yere koymak için (GPS ve pusula).
         UIRequiredDeviceCapabilities: [arkit]
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true

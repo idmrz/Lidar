@@ -28,7 +28,8 @@ struct Gorev {
 enum Yukleyici {
     /// PLY (file) + pozlar CSV (poses) + fotoğraf zip'i (photos) + tarama anı (scanned_at, ISO 8601) tek multipart
     /// istekte. Gövde önce geçici dosyaya yazılır (bulut onlarca MB: bellekte tutulmaz), sonra dosyadan yüklenir.
-    static func yukle(_ dosyalar: [URL], taramaAni: Date, adres: URL,
+    /// geo: taramanın yeri (JSON, Tarayici.geoJSON); nil = gönderilmez.
+    static func yukle(_ dosyalar: [URL], taramaAni: Date, geo: String?, adres: URL,
                       ilerleme: @escaping (Double) -> Void, bitti: @escaping (Result<Void, Error>) -> Void) {
         do {
             let sinir = "sinir-\(UUID().uuidString)"
@@ -39,6 +40,9 @@ enum Yukleyici {
 
             let iso = ISO8601DateFormatter()
             yaz("--\(sinir)\r\nContent-Disposition: form-data; name=\"scanned_at\"\r\n\r\n\(iso.string(from: taramaAni))\r\n")
+            if let geo {
+                yaz("--\(sinir)\r\nContent-Disposition: form-data; name=\"geo\"\r\n\r\n\(geo)\r\n")
+            }
             for d in dosyalar {
                 let ad = d.lastPathComponent
                 let alan = ad.hasSuffix("-pozlar.csv") ? "poses" : ad.hasSuffix("-fotolar.zip") ? "photos" : "file"
