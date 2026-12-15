@@ -27,6 +27,8 @@ final class Tarayici: NSObject, ObservableObject, ARSessionDelegate {
     @Published var calisiyor = false
     @Published var durum = "Başla'ya bas, yavaşça yürü."
     @Published var izleme = ""
+    /// İlk Başla anı: yüklemede taramanın tarihi.
+    private(set) var baslamaAni: Date?
 
     /// ARKit karelerinin işlendiği sıra. Aşağıdaki özel alanlara sadece bu kuyruktan dokunulur.
     let kuyruk = DispatchQueue(label: "tarayici", qos: .userInitiated)
@@ -61,6 +63,7 @@ final class Tarayici: NSObject, ObservableObject, ARSessionDelegate {
     // MARK: Düğmeler (ana iş parçacığı)
 
     func basla() {
+        if baslamaAni == nil { baslamaAni = Date() }
         calisiyor = true
         durum = "Taranıyor…"
         kuyruk.async { self.kayitAcik = true; self.sonPoz = nil; self.sonFotoPoz = nil }
@@ -73,6 +76,7 @@ final class Tarayici: NSObject, ObservableObject, ARSessionDelegate {
     }
 
     func temizle() {
+        baslamaAni = nil
         kuyruk.async {
             self.xyz.removeAll(); self.rgb.removeAll(); self.dolu.removeAll()
             self.pozlar.removeAll(); self.sonPoz = nil

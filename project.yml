@@ -20,6 +20,9 @@ targets:
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
         UILaunchScreen: {}
+        CFBundleURLTypes:
+          - CFBundleURLName: ru.datatocka.lidartarayici
+            CFBundleURLSchemes: [lidartarayici]
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
