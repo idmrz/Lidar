@@ -4,6 +4,7 @@ import CoreImage
 import ImageIO
 import simd
 import CoreLocation
+import CoreMotion
 
 /// LiDAR derinlik haritasını dünya koordinatlarında renkli noktalara çevirir ve biriktirir.
 ///
@@ -22,10 +23,14 @@ import CoreLocation
 /// (sensör yönünde, döndürülmeden). Konumu ve yönü noktalarla aynı eksende: T (kamera → dünya) ve K yanında yazılır,
 /// web modelde fotoğrafı çekildiği yere koyar. Kaydet'te hepsi `<ad>-fotolar.zip` (fotolar.json + foto-NNNN.jpg).
 ///
-/// Yer: oturum `.gravityAndHeading` ile çalışır, dünya ekseni +x doğu, +y yukarı, −z kuzey (pusula). Tarama sürerken
-/// GPS dinlenir; en doğru ölçüm, geldiği an telefonun dünya eksenindeki yeriyle (anchor) birlikte saklanır. Yüklemede
-/// `geo` alanı: {"lat","lon","alt","acc","anchor":[x,y,z],"north":true,"source":"gps"}. Web taramayı haritada
-/// anchor bu enlem/boylama gelecek şekilde koyar.
+/// Yer: tarama sürerken GPS dinlenir; en doğru ölçüm, geldiği an telefonun tarama eksenindeki yeriyle (anchor)
+/// birlikte saklanır. Yön: ARKit `.gravity` (y yukarı, yatay yön rastgele). Kuzey CoreMotion'dan (xTrueNorthZVertical):
+/// her karede telefonun bakış yönü (−z) iki eksende de alınır,
+///   A = gerçek kuzeyden saat yönünde açı (CoreMotion: x kuzey, y batı → doğu = −y),  A = atan2(doğu, kuzey)
+///   a = ARKit'te aynı açı, eksen x doğu, −z kuzey sayılırsa:                         a = atan2(f.x, −f.z)
+///   yaw = a − A   (dosyayı +y çevresinde yaw kadar döndürünce +x doğu, −z kuzey olur)
+/// Bakış dikeye yakınsa (|eğim| > 50°) kare atlanır; yaw'lar dairesel ortalanır. Yüklemede `geo`:
+/// {"lat","lon","alt","acc","anchor":[x,y,z],"north":false,"yaw":rad,"source":"gps"}.
 final class Tarayici: NSObject, ObservableObject, ARSessionDelegate, CLLocationManagerDelegate {
     @Published var noktaSayisi = 0
     @Published var kareSayisi = 0
@@ -71,6 +76,9 @@ final class Tarayici: NSObject, ObservableObject, ARSessionDelegate, CLLocationM
     private var sonKamera: SIMD3<Float>?
     private var enIyiKonum: (konum: CLLocation, anchor: SIMD3<Float>)?
     private let konumYoneticisi = CLLocationManager()
+    private let hareket = CMMotionManager()
+    /// yaw dairesel ortalaması: Σsin, Σcos, örnek sayısı (kuyrukta).
+    private var yawSin = 0.0, yawCos = 0.0, yawSayi = 0
 
     override init() {
         super.init()
@@ -87,6 +95,10 @@ final class Tarayici: NSObject, ObservableObject, ARSessionDelegate, CLLocationM
         kuyruk.async { self.kayitAcik = true; self.sonPoz = nil; self.sonFotoPoz = nil }
         if konumYoneticisi.authorizationStatus == .notDetermined { konumYoneticisi.requestWhenInUseAuthorization() }
         konumYoneticisi.startUpdatingLocation()
+        if CMMotionManager.availableAttitudeReferenceFrames().contains(.xTrueNorthZVertical), !hareket.isDeviceMotionActive {
+            hareket.deviceMotionUpdateInterval = 1.0 / 30
+            hareket.startDeviceMotionUpdates(using: .xTrueNorthZVertical)
+        }
     }
 
     func durdur() {
@@ -94,6 +106,7 @@ final class Tarayici: NSObject, ObservableObject, ARSessionDelegate, CLLocationM
         durum = "Durdu."
         kuyruk.async { self.kayitAcik = false }
         konumYoneticisi.stopUpdatingLocation()
+        hareket.stopDeviceMotionUpdates()
     }
 
     func temizle() {
@@ -102,6 +115,7 @@ final class Tarayici: NSObject, ObservableObject, ARSessionDelegate, CLLocationM
             self.xyz.removeAll(); self.rgb.removeAll(); self.dolu.removeAll()
             self.pozlar.removeAll(); self.sonPoz = nil
             self.enIyiKonum = nil
+            self.yawSin = 0; self.yawCos = 0; self.yawSayi = 0
             self.fotolariSil()
             DispatchQueue.main.async {
                 self.noktaSayisi = 0; self.kareSayisi = 0; self.durum = "Silindi."; self.konumYazisi = ""
@@ -128,6 +142,14 @@ final class Tarayici: NSObject, ObservableObject, ARSessionDelegate, CLLocationM
 
     // MARK: ARSessionDelegate (kuyrukta)
 
+    func session(_ session: ARSession, didFailWithError error: Error) {
+        DispatchQueue.main.async { self.durum = "ARKit hatası: \(error.localizedDescription)" }
+    }
+
+    func sessionWasInterrupted(_ session: ARSession) {
+        DispatchQueue.main.async { self.izleme = "Kesildi (kamera başka yerde)" }
+    }
+
     func session(_ session: ARSession, cameraDidChangeTrackingState camera: ARCamera) {
         let yazi: String
         switch camera.trackingState {
@@ -148,6 +170,7 @@ final class Tarayici: NSObject, ObservableObject, ARSessionDelegate, CLLocationM
     func session(_ session: ARSession, didUpdate frame: ARFrame) {
         let c = frame.camera.transform.columns.3
         sonKamera = SIMD3(c.x, c.y, c.z)
+        if kayitAcik, case .normal = frame.camera.trackingState { yawOrnekle(frame.camera.transform) }
         guard kayitAcik, xyz.count < enCokNokta else { return }
         guard case .normal = frame.camera.trackingState else { return }
         let T = frame.camera.transform
@@ -166,6 +189,20 @@ final class Tarayici: NSObject, ObservableObject, ARSessionDelegate, CLLocationM
     }
 
     // MARK: Konum
+
+    /// Kuyrukta: bu karenin yaw örneği (CoreMotion'un son ölçümüyle).
+    private func yawOrnekle(_ T: simd_float4x4) {
+        guard let q = hareket.deviceMotion?.attitude.quaternion else { return }
+        // Cihaz −z (arka kamera yönü) referans eksende: v_ref = q · v · q⁻¹
+        let qq = simd_quatd(ix: q.x, iy: q.y, iz: q.z, r: q.w)
+        let f = qq.act(SIMD3<Double>(0, 0, -1))
+        guard abs(f.z) < 0.77 else { return }
+        let A = atan2(-f.y, f.x)
+        let g = -SIMD3<Double>(Double(T.columns.2.x), Double(T.columns.2.y), Double(T.columns.2.z))
+        guard abs(g.y) < 0.77 else { return }
+        let a = atan2(g.x, -g.z)
+        yawSin += sin(a - A); yawCos += cos(a - A); yawSayi += 1
+    }
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         guard let k = locations.last, k.horizontalAccuracy >= 0, abs(k.timestamp.timeIntervalSinceNow) < 10 else { return }
@@ -197,8 +234,9 @@ final class Tarayici: NSObject, ObservableObject, ARSessionDelegate, CLLocationM
             "lat": e.konum.coordinate.latitude, "lon": e.konum.coordinate.longitude,
             "acc": e.konum.horizontalAccuracy,
             "anchor": [Double(e.anchor.x), Double(e.anchor.y), Double(e.anchor.z)],
-            "north": true, "source": "gps",
+            "north": false, "source": "gps",
         ]
+        if yawSayi >= 10 { geo["yaw"] = atan2(yawSin, yawCos) }
         if e.konum.verticalAccuracy >= 0 { geo["alt"] = e.konum.altitude }
         guard let veri = try? JSONSerialization.data(withJSONObject: geo) else { return nil }
         return String(data: veri, encoding: .utf8)

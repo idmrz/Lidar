@@ -131,8 +131,8 @@ struct ARGorunum: UIViewRepresentable {
         v.session.delegate = tarayici
         v.session.delegateQueue = tarayici.kuyruk
         let c = ARWorldTrackingConfiguration()
-        // Eksen kuzeye hizalı (+x doğu, −z kuzey): taramayı haritaya GPS ile döndürmeden koymak için.
-        c.worldAlignment = .gravityAndHeading
+        // .gravityAndHeading oturumu açılır açılmaz durduruyordu (2026-12-15, iPhone 12 Pro): kuzey CoreMotion'dan (Tarayici).
+        c.worldAlignment = .gravity
         c.frameSemantics.insert(.sceneDepth)
         if ARWorldTrackingConfiguration.supportsSceneReconstruction(.mesh) {
             // Taranan yüzeyler ekranda tel kafes olarak görünür: nereyi taradığını görürsün.
