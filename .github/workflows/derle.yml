@@ -14,11 +14,18 @@ jobs:
           xcodegen generate
       - name: Derle (imzasız)
         run: |
+          set -o pipefail
           xcodebuild -project LidarTarayici.xcodeproj -scheme LidarTarayici \
             -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
             -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
-            build
+            build 2>&1 | tee derleme.log || {
+              # Hatalar herkese açık uyarı olarak görünsün (log giriş ister, uyarılar istemez)
+              grep -E "error:|fatal|BUILD FAILED" derleme.log | sort -u | head -40 | while IFS= read -r s; do
+                echo "::error::$s"
+              done
+              exit 1
+            }
       - name: IPA paketle
         run: |
           mkdir Payload
