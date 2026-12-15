@@ -1,5 +1,7 @@
 import Foundation
 import ARKit
+import CoreImage
+import ImageIO
 import simd
 
 /// LiDAR derinlik haritasını dünya koordinatlarında renkli noktalara çevirir ve biriktirir.
@@ -14,9 +16,14 @@ import simd
 ///   5. Renk: görüntü YCbCr 4:2:0 tam aralık, BT.601:
 ///        R = Y + 1.402·Cr,  G = Y − 0.344136·Cb − 0.714136·Cr,  B = Y + 1.772·Cb   (Cb, Cr −128 kaydırılmış)
 ///   6. Aynı 1 cm küpe (voksel) düşen ikinci nokta atılır: bulut şişmez, yoğunluk eşit kalır.
+///
+/// Fotoğraf: son fotoğraftan bu yana 0,5 m yol ya da 20° dönüş olunca kamera görüntüsü JPEG olarak saklanır
+/// (sensör yönünde, döndürülmeden). Konumu ve yönü noktalarla aynı eksende: T (kamera → dünya) ve K yanında yazılır,
+/// web modelde fotoğrafı çekildiği yere koyar. Kaydet'te hepsi `<ad>-fotolar.zip` (fotolar.json + foto-NNNN.jpg).
 final class Tarayici: NSObject, ObservableObject, ARSessionDelegate {
     @Published var noktaSayisi = 0
     @Published var kareSayisi = 0
+    @Published var fotoSayisi = 0
     @Published var calisiyor = false
     @Published var durum = "Başla'ya bas, yavaşça yürü."
     @Published var izleme = ""
@@ -33,6 +40,9 @@ final class Tarayici: NSObject, ObservableObject, ARSessionDelegate {
     private let enAzAralik: TimeInterval = 0.2
     private let enAzYol: Float = 0.03         // m
     private let enAzAci: Float = 3 * .pi / 180
+    private let fotoYol: Float = 0.5          // m
+    private let fotoAci: Float = 20 * .pi / 180
+    private let fotoKalite: Float = 0.6       // JPEG
 
     // Kuyruk durumu
     private var kayitAcik = false
@@ -42,13 +52,18 @@ final class Tarayici: NSObject, ObservableObject, ARSessionDelegate {
     private var pozlar: [String] = []
     private var sonPoz: simd_float4x4?
     private var sonZaman: TimeInterval = 0
+    private var sonFotoPoz: simd_float4x4?
+    /// Fotoğrafların bekletildiği geçici klasör (Kaydet'te zip'lenir).
+    private var fotoKlasoru: URL?
+    private var fotolar: [[String: Any]] = []
+    private let ciBaglam = CIContext()
 
     // MARK: Düğmeler (ana iş parçacığı)
 
     func basla() {
         calisiyor = true
         durum = "Taranıyor…"
-        kuyruk.async { self.kayitAcik = true; self.sonPoz = nil }
+        kuyruk.async { self.kayitAcik = true; self.sonPoz = nil; self.sonFotoPoz = nil }
     }
 
     func durdur() {
@@ -61,6 +76,7 @@ final class Tarayici: NSObject, ObservableObject, ARSessionDelegate {
         kuyruk.async {
             self.xyz.removeAll(); self.rgb.removeAll(); self.dolu.removeAll()
             self.pozlar.removeAll(); self.sonPoz = nil
+            self.fotolariSil()
             DispatchQueue.main.async {
                 self.noktaSayisi = 0; self.kareSayisi = 0; self.durum = "Silindi."
             }
@@ -113,17 +129,23 @@ final class Tarayici: NSObject, ObservableObject, ARSessionDelegate {
         sonPoz = T
         sonZaman = frame.timestamp
         pozlar.append(pozSatiri(frame))
+        if oynadi(T, sonFotoPoz, yol: fotoYol, aci: fotoAci) { fotoCek(frame) }
 
-        let n = xyz.count, k = pozlar.count
-        DispatchQueue.main.async { self.noktaSayisi = n; self.kareSayisi = k }
+        let n = xyz.count, k = pozlar.count, f = fotolar.count
+        DispatchQueue.main.async { self.noktaSayisi = n; self.kareSayisi = k; self.fotoSayisi = f }
     }
 
     // MARK: Hesap
 
     /// Son işlenen kareden bu yana en az 3 cm yol ya da 3° dönüş var mı?
-    /// Dönüş açısı: R = R₀ᵀ·R₁,  θ = arccos((iz(R) − 1) / 2)
     private func yeterinceOynadi(_ T: simd_float4x4) -> Bool {
-        guard let S = sonPoz else { return true }
+        oynadi(T, sonPoz, yol: enAzYol, aci: enAzAci)
+    }
+
+    /// S pozundan bu yana `yol` metreden fazla yer değişimi ya da `aci` radyandan fazla dönüş var mı (S yoksa evet)?
+    /// Dönüş açısı: R = R₀ᵀ·R₁,  θ = arccos((iz(R) − 1) / 2)
+    private func oynadi(_ T: simd_float4x4, _ S: simd_float4x4?, yol enAzYol: Float, aci enAzAci: Float) -> Bool {
+        guard let S else { return true }
         let yol = simd_distance(SIMD3(T.columns.3.x, T.columns.3.y, T.columns.3.z),
                                 SIMD3(S.columns.3.x, S.columns.3.y, S.columns.3.z))
         let R1 = simd_float3x3(SIMD3(T.columns.0.x, T.columns.0.y, T.columns.0.z),
@@ -217,6 +239,67 @@ final class Tarayici: NSObject, ObservableObject, ARSessionDelegate {
         return a.joined(separator: ",")
     }
 
+    // MARK: Fotoğraf (kuyrukta)
+
+    private func fotoCek(_ f: ARFrame) {
+        do {
+            if fotoKlasoru == nil {
+                let k = FileManager.default.temporaryDirectory.appendingPathComponent("fotolar-\(UUID().uuidString)")
+                try FileManager.default.createDirectory(at: k, withIntermediateDirectories: true)
+                fotoKlasoru = k
+            }
+            guard let k = fotoKlasoru, let renk = CGColorSpace(name: CGColorSpace.sRGB),
+                  let jpeg = ciBaglam.jpegRepresentation(
+                    of: CIImage(cvPixelBuffer: f.capturedImage), colorSpace: renk,
+                    options: [CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): fotoKalite])
+            else { return }
+            let ad = String(format: "foto-%04d.jpg", fotolar.count + 1)
+            try jpeg.write(to: k.appendingPathComponent(ad))
+            let K = f.camera.intrinsics, T = f.camera.transform
+            var t: [Double] = []
+            for c in 0..<4 { for r in 0..<4 { t.append(Double(T[c][r])) } }
+            fotolar.append([
+                "dosya": ad, "zaman": f.timestamp,
+                "fx": Double(K[0][0]), "fy": Double(K[1][1]), "cx": Double(K[2][0]), "cy": Double(K[2][1]),
+                "genislik": Int(f.camera.imageResolution.width), "yukseklik": Int(f.camera.imageResolution.height),
+                "T": t,
+            ])
+            sonFotoPoz = T
+        } catch {
+            DispatchQueue.main.async { self.durum = "Fotoğraf yazılamadı: \(error.localizedDescription)" }
+        }
+    }
+
+    private func fotolariSil() {
+        if let k = fotoKlasoru { try? FileManager.default.removeItem(at: k) }
+        fotoKlasoru = nil
+        fotolar.removeAll()
+        sonFotoPoz = nil
+        DispatchQueue.main.async { self.fotoSayisi = 0 }
+    }
+
+    /// fotolar.json + JPEG'ler → `hedef` zip (NSFileCoordinator .forUploading klasörü zip'ler).
+    private func fotolariZiple(_ hedef: URL) throws {
+        guard let k = fotoKlasoru else { return }
+        let dizin: [String: Any] = [
+            "surum": 1,
+            "eksen": "ARKit dunya: y yukari, metre; T kamera -> dunya, sutun sutun; kamera: x sag, y yukari, z geri",
+            "fotolar": fotolar,
+        ]
+        try JSONSerialization.data(withJSONObject: dizin, options: [.prettyPrinted])
+            .write(to: k.appendingPathComponent("fotolar.json"))
+        var hata: NSError?
+        var icHata: Error?
+        NSFileCoordinator().coordinate(readingItemAt: k, options: .forUploading, error: &hata) { zip in
+            do {
+                try? FileManager.default.removeItem(at: hedef)
+                try FileManager.default.copyItem(at: zip, to: hedef)
+            } catch { icHata = error }
+        }
+        if let hata { throw hata }
+        if let icHata { throw icHata }
+    }
+
     // MARK: Dosya
 
     private func dosyalaraYaz() throws -> [URL] {
@@ -266,6 +349,9 @@ final class Tarayici: NSObject, ObservableObject, ARSessionDelegate {
         satirlar += pozlar
         try satirlar.joined(separator: "\n").write(to: csv, atomically: true, encoding: .utf8)
 
-        return [ply, csv]
+        guard !fotolar.isEmpty else { return [ply, csv] }
+        let zip = klasor.appendingPathComponent(ad + "-fotolar.zip")
+        try fotolariZiple(zip)
+        return [ply, csv, zip]
     }
 }

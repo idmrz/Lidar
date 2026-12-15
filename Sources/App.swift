@@ -26,7 +26,7 @@ struct AnaEkran: View {
                 Text("Bu cihazda LiDAR yok.").padding()
             }
             VStack(spacing: 8) {
-                Text("\(t.noktaSayisi) nokta · \(t.kareSayisi) kare")
+                Text("\(t.noktaSayisi) nokta · \(t.kareSayisi) kare · \(t.fotoSayisi) foto")
                     .font(.headline).monospacedDigit()
                 Text(t.izleme).font(.footnote)
                 Text(t.durum).font(.footnote)
