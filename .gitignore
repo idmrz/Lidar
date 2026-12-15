@@ -3,3 +3,5 @@ build/
 Sources/Info.plist
 Payload/
 *.ipa
+analiz/*.json
+analiz/__pycache__/
