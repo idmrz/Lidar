@@ -123,8 +123,8 @@ final class Tarayici: NSObject, ObservableObject, ARSessionDelegate, CLLocationM
         }
     }
 
-    /// tamam: dosyalar + yükleme için geo JSON'u (GPS ölçümü yoksa nil).
-    func kaydet(tamam: @escaping ([URL], String?) -> Void) {
+    /// tamam: dosyalar + yükleme için geo JSON'u (GPS ölçümü yoksa nil), ya da yazma hatası.
+    func kaydet(tamam: @escaping (Result<([URL], String?), Error>) -> Void) {
         durum = "Kaydediliyor…"
         kuyruk.async {
             do {
@@ -132,10 +132,13 @@ final class Tarayici: NSObject, ObservableObject, ARSessionDelegate, CLLocationM
                 let geo = self.geoJSON()
                 DispatchQueue.main.async {
                     self.durum = "Kaydedildi: \(dosyalar[0].lastPathComponent)"
-                    tamam(dosyalar, geo)
+                    tamam(.success((dosyalar, geo)))
                 }
             } catch {
-                DispatchQueue.main.async { self.durum = "Hata: \(error.localizedDescription)" }
+                DispatchQueue.main.async {
+                    self.durum = "Hata: \(error.localizedDescription)"
+                    tamam(.failure(error))
+                }
             }
         }
     }

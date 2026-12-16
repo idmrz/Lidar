@@ -2,10 +2,29 @@ import SwiftUI
 import ARKit
 import RealityKit
 
+/// datatocka iPhone uygulaması: datatocka sitesi tam ekran (Web.swift); Model › Scanner › Scan'de LiDAR kamerası
+/// sitenin üstünde açılır (TaramaEkrani). Stop → Kaydet (yükle, sayfaya dön) / Sil.
 @main
-struct LidarTarayiciApp: App {
+struct DatatockaApp: App {
     var body: some SwiftUI.Scene {
-        WindowGroup { AnaEkran() }
+        WindowGroup { KokEkran() }
+    }
+}
+
+struct KokEkran: View {
+    @StateObject private var kopru = Kopru()
+
+    var body: some View {
+        WebGorunum(kopru: kopru)
+            .background(Color(red: 0.024, green: 0.027, blue: 0.031).ignoresSafeArea())
+            .fullScreenCover(item: $kopru.gorev) { g in
+                TaramaEkrani(gorev: g) { kaydedildi in kopru.bitti(g, kaydedildi: kaydedildi) }
+            }
+            .onOpenURL { url in
+                // Safari'deki datatocka'dan (lidartarayici://scan?upload=…&return=…): aynı tarama ekranı.
+                guard kopru.gorev == nil, let g = Gorev(url) else { return }
+                kopru.gorev = g
+            }
     }
 }
 
@@ -14,110 +33,129 @@ struct Paylasim: Identifiable {
     let dosyalar: [URL]
 }
 
-struct AnaEkran: View {
+/// Tarama: açılınca kayıt başlar. Stop → Kaydet / Devam / Sil. Kaydet yükler ve kapanır; yükleme düşerse
+/// Tekrar yükle / Paylaş / Sil (dosyalar telefonda kalır).
+struct TaramaEkrani: View {
+    let gorev: Gorev
+    let kapat: (_ kaydedildi: Bool) -> Void
+
+    private enum Asama { case tariyor, karar, yukleniyor, hata }
+
     @StateObject private var t = Tarayici()
-    @State private var paylasim: Paylasim?
-    /// datatocka'dan açıldıysa: Stop'ta kaydet + yükle + geri dön.
-    @State private var gorev: Gorev?
-    @State private var yukleniyor = false
+    @State private var asama = Asama.tariyor
     @State private var ilerleme = 0.0
-    @State private var bekleyen: [URL] = []
-    @State private var bekleyenGeo: String?
-    @Environment(\.openURL) private var ac
+    @State private var dosyalar: [URL] = []
+    @State private var geo: String?
+    @State private var silSor = false
+    @State private var paylasim: Paylasim?
 
     var body: some View {
-        ZStack(alignment: .bottom) {
+        ZStack {
             if ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth) {
                 ARGorunum(tarayici: t).ignoresSafeArea()
             } else {
-                Text("Bu cihazda LiDAR yok.").padding()
+                Color.black.ignoresSafeArea()
+                Text("Bu cihazda LiDAR yok.").foregroundColor(.white)
             }
-            VStack(spacing: 8) {
-                Text("\(t.noktaSayisi) nokta · \(t.kareSayisi) kare · \(t.fotoSayisi) foto")
-                    .font(.headline).monospacedDigit()
-                Text([t.izleme, t.konumYazisi].filter { !$0.isEmpty }.joined(separator: " · ")).font(.footnote)
-                Text(t.durum).font(.footnote)
-                if yukleniyor { ProgressView(value: ilerleme).frame(maxWidth: 240) }
-                if gorev != nil { gorevTuslari } else { serbestTuslar }
+            VStack {
+                HStack {
+                    Button { silOnay() } label: {
+                        Image(systemName: "xmark").font(.title3.weight(.semibold))
+                            .frame(width: 44, height: 44).background(.ultraThinMaterial, in: Circle())
+                    }
+                    .disabled(asama == .yukleniyor)
+                    Spacer()
+                }
+                .padding()
+                Spacer()
+                panel
             }
-            .padding()
-            .background(.ultraThinMaterial)
-            .cornerRadius(16)
-            .padding()
         }
-        .sheet(item: $paylasim) { p in PaylasSayfasi(ogeler: p.dosyalar) }
-        .onOpenURL { url in
-            guard let g = Gorev(url), !yukleniyor else { return }
-            // Yeni görev: önceki tarama (varsa) atılır, kayıt hemen başlar.
-            t.durdur()
-            t.temizle()
-            bekleyen = []
-            gorev = g
+        .onAppear {
+            UIApplication.shared.isIdleTimerDisabled = true
             t.basla()
         }
-    }
-
-    /// datatocka görevi: tek tuş Scan / Stop (açılınca kayıt kendiliğinden başlar); Stop → kaydet → yükle → datatocka'ya dön. Yükleme düşerse dosyalar telefonda kalır.
-    @ViewBuilder private var gorevTuslari: some View {
-        HStack(spacing: 12) {
-            if t.calisiyor {
-                Button("Stop") { durdurVeYukle() }
-            } else if !bekleyen.isEmpty && !yukleniyor {
-                Button("Tekrar yükle") { yukle(bekleyen, geo: bekleyenGeo) }
-                Button("Paylaş") { paylasim = Paylasim(dosyalar: bekleyen) }
-            } else if !yukleniyor && t.noktaSayisi == 0 {
-                Button("Scan") { t.basla() }
-            }
-            Button("Vazgeç", role: .destructive) {
-                t.durdur(); t.temizle(); gorev = nil; bekleyen = []
-            }
-            .disabled(yukleniyor)
+        .onDisappear {
+            UIApplication.shared.isIdleTimerDisabled = false
+            t.durdur()
         }
-        .buttonStyle(.borderedProminent)
-    }
-
-    @ViewBuilder private var serbestTuslar: some View {
-        HStack(spacing: 12) {
-            Button(t.calisiyor ? "Stop" : "Scan") {
-                t.calisiyor ? t.durdur() : t.basla()
-            }
-            Button("Kaydet") {
-                t.kaydet { dosyalar, _ in paylasim = Paylasim(dosyalar: dosyalar) }
-            }
-            .disabled(t.noktaSayisi == 0 || t.calisiyor)
-            Button("Sil", role: .destructive) { t.temizle() }
-                .disabled(t.calisiyor)
+        .confirmationDialog("Tarama silinsin mi?", isPresented: $silSor, titleVisibility: .visible) {
+            Button("Sil", role: .destructive) { sil() }
+            Button("Vazgeç", role: .cancel) {}
         }
-        .buttonStyle(.borderedProminent)
+        .sheet(item: $paylasim) { p in PaylasSayfasi(ogeler: p.dosyalar) }
     }
 
-    private func durdurVeYukle() {
+    private var panel: some View {
+        VStack(spacing: 8) {
+            Text("\(t.noktaSayisi) nokta · \(t.kareSayisi) kare · \(t.fotoSayisi) foto")
+                .font(.headline).monospacedDigit()
+            Text([t.izleme, t.konumYazisi].filter { !$0.isEmpty }.joined(separator: " · ")).font(.footnote)
+            Text(t.durum).font(.footnote).multilineTextAlignment(.center)
+            if asama == .yukleniyor { ProgressView(value: ilerleme).frame(maxWidth: 240) }
+            HStack(spacing: 12) {
+                switch asama {
+                case .tariyor:
+                    Button("Stop") { t.durdur(); asama = .karar }
+                case .karar:
+                    Button("Kaydet") { kaydet() }.disabled(t.noktaSayisi == 0)
+                    Button("Devam") { t.basla(); asama = .tariyor }
+                    Button("Sil", role: .destructive) { silOnay() }
+                case .yukleniyor:
+                    EmptyView()
+                case .hata:
+                    Button("Tekrar yükle") { yukle() }
+                    Button("Paylaş") { paylasim = Paylasim(dosyalar: dosyalar) }
+                    Button("Sil", role: .destructive) { silOnay() }
+                }
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+        }
+        .padding()
+        .frame(maxWidth: .infinity)
+        .background(.ultraThinMaterial)
+        .cornerRadius(16)
+        .padding()
+    }
+
+    private func silOnay() {
+        if t.noktaSayisi == 0 && dosyalar.isEmpty { sil() } else { silSor = true }
+    }
+
+    private func sil() {
         t.durdur()
-        guard t.noktaSayisi > 0 else { t.durum = "Nokta yok: tarama boş."; return }
-        t.kaydet { dosyalar, geo in
-            bekleyen = dosyalar
-            bekleyenGeo = geo
-            yukle(dosyalar, geo: geo)
+        t.temizle()
+        kapat(false)
+    }
+
+    private func kaydet() {
+        asama = .yukleniyor
+        t.kaydet { sonuc in
+            switch sonuc {
+            case .success(let (d, g)):
+                dosyalar = d
+                geo = g
+                yukle()
+            case .failure:
+                asama = .karar   // durum satırında hata yazıyor
+            }
         }
     }
 
-    private func yukle(_ dosyalar: [URL], geo: String?) {
-        guard let g = gorev else { return }
-        yukleniyor = true
+    private func yukle() {
+        asama = .yukleniyor
         ilerleme = 0
         t.durum = "Yükleniyor…"
-        Yukleyici.yukle(dosyalar, taramaAni: t.baslamaAni ?? Date(), geo: geo, adres: g.yukleme,
+        Yukleyici.yukle(dosyalar, taramaAni: t.baslamaAni ?? Date(), geo: geo, adres: gorev.yukleme,
                         ilerleme: { ilerleme = $0 }) { sonuc in
-            yukleniyor = false
             switch sonuc {
             case .success:
-                t.durum = "Yüklendi: \(dosyalar[0].lastPathComponent)"
-                bekleyen = []
-                gorev = nil
                 t.temizle()
-                if let d = g.donus { ac(d) }
+                kapat(true)
             case .failure(let hata):
                 t.durum = "Yüklenemedi: \(hata.localizedDescription) Dosyalar telefonda kaldı."
+                asama = .hata
             }
         }
     }
@@ -144,6 +182,9 @@ struct ARGorunum: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: ARView, context: Context) {}
+
+    /// Tarama ekranı kapanınca kamera da kapansın.
+    static func dismantleUIView(_ v: ARView, coordinator: ()) { v.session.pause() }
 }
 
 struct PaylasSayfasi: UIViewControllerRepresentable {

@@ -1,11 +1,21 @@
 import Foundation
 import UIKit
 
-/// datatocka'dan gelen görev: Model › Scan tuşu uygulamayı `lidartarayici://scan?upload=…&return=…` ile açar.
-/// upload: tek kullanımlık anahtarlı yükleme adresi (POST multipart); return: taramadan sonra dönülecek sayfa.
-struct Gorev {
+/// datatocka'dan gelen tarama görevi. İki yoldan gelir:
+/// - uygulamanın içindeki datatocka sayfası (köprü, Web.swift): yalnız upload; kamera sayfanın üstünde açılır.
+/// - Safari'deki datatocka: `lidartarayici://scan?upload=…&return=…`; yüklemeden sonra return sayfası uygulamada açılır.
+/// upload: tek kullanımlık anahtarlı yükleme adresi (POST multipart).
+struct Gorev: Identifiable {
+    let id = UUID()
     let yukleme: URL
     let donus: URL?
+
+    /// Köprüden: yükleme adresi yalnız datatocka sunucusundaysa kabul edilir.
+    init?(yukleme: String) {
+        guard let y = URL(string: yukleme), y.scheme == "https", y.host == Ayar.adres.host else { return nil }
+        self.yukleme = y
+        self.donus = nil
+    }
 
     /// Bağlantıyı çözer. Yükleme http(s) olmalı; dönüş adresi yalnız yüklemeyle aynı sunucudaysa kabul edilir
     /// (bağlantıyı başka biri yazdıysa uygulama bizi yabancı bir sayfaya göndermesin).
